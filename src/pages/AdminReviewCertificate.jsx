@@ -209,8 +209,8 @@ export default function AdminReviewCertificate() {
       }
       setLogsheetCategory(detectedLogsheetCat);
 
-      // Initial products from siteProdRes
-      const siteProdData = siteProdRes?.data || {};
+      // Initial products from siteProdRes (api.get returns JSON body directly without Axios .data wrapper)
+      const siteProdData = Array.isArray(siteProdRes?.products) ? siteProdRes : (siteProdRes?.data || {});
       let fetchedSiteProducts = Array.isArray(siteProdData.products) ? [...siteProdData.products] : [];
 
       // Multi-tier Fallback if site-products endpoint returned 0 products
@@ -219,22 +219,11 @@ export default function AdminReviewCertificate() {
 
         const findExistingFallbackKey = (p) => {
           const pId = p._id ? (p._id.toString ? p._id.toString() : p._id) : (p.id || '');
-          const name = (p.name || p.title || p.product_name || '').trim().toLowerCase();
-          const code = (p.code || p.barcode || '').trim().toLowerCase();
+          if (!pId) return null;
 
           for (const [k, existing] of fallbackMap.entries()) {
             const existingId = existing.id ? String(existing.id) : '';
-            const existingName = (existing.name || '').trim().toLowerCase();
-            const existingCode = (existing.code || existing.barcode || '').trim().toLowerCase();
-
-            if (pId && existingId && pId === existingId) return k;
-            if (name && existingName && name === existingName) {
-              if (code && existingCode) {
-                if (code === existingCode) return k;
-              } else if (!code && !existingCode) {
-                return k;
-              }
-            }
+            if (existingId && pId === existingId) return k;
           }
           return null;
         };
@@ -557,6 +546,7 @@ export default function AdminReviewCertificate() {
     if (!prodName) return false;
 
     return form.product_details.some(p => {
+      if (prodId && (p._id || p.id)) return false;
       const pName = (p.name || '').trim().toLowerCase();
       if (pName !== prodName) return false;
       const pCode = (p.code || p.barcode || '').trim().toLowerCase();

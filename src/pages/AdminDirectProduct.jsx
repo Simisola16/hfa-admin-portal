@@ -312,14 +312,14 @@ export default function AdminDirectProduct() {
       // Split by double pipe (||) so names containing commas or single pipes remain intact
       const parts = (line.includes('||') ? line.split('||') : line.split('|')).map(p => p.trim());
       const name = parts[0] || `Product Line ${idx + 1}`;
-      const code = parts[1] || `PRD-${String(products.length + idx + 1).padStart(2, '0')}`;
-      const category = parts[2] || 'General Food Products';
+      const code = parts[1] && parts[1] !== '-' ? parts[1] : '';
+      const category = parts[2] && parts[2] !== '-' ? parts[2] : '';
       const product_type = parts[3] || 'Processed';
       return {
         id: Date.now() + idx + Math.random(),
         name,
         code,
-        category: PRODUCT_CATEGORIES.includes(category) ? category : 'General Food Products',
+        category,
         product_type: PRODUCT_TYPES.includes(product_type) ? product_type : 'Processed',
         application_type: 'Direct',
         status: 'approved',

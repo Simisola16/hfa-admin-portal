@@ -1,16 +1,17 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import Pagination from '../components/Pagination';
+import * as XLSX from 'xlsx';
 import {
   Package, Plus, Trash2, Copy, Search, CheckCircle2,
   AlertTriangle, FileText, Sparkles, Building2, MapPin,
   Check, X, ArrowRight, RefreshCw, Upload, Eye, FileCheck2,
   Lock, Layers, AlertCircle, Info, ChevronDown, CheckSquare,
   FileSpreadsheet, ArrowLeftRight, ExternalLink, ShieldCheck,
-  Building, User, Mail, Tag, Clock, HelpCircle, Filter, Edit3
+  Building, User, Mail, Tag, Clock, HelpCircle, Filter, Edit3, Download
 } from 'lucide-react';
 
 const PRODUCT_CATEGORIES = [
@@ -85,6 +86,7 @@ export default function AdminDirectProduct() {
   // Bulk Import Modal
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [bulkText, setBulkText] = useState('');
+  const bulkFileInputRef = useRef(null);
 
   // Options
   const [sendNotification, setSendNotification] = useState(true);
@@ -336,6 +338,110 @@ export default function AdminDirectProduct() {
     setBulkText('');
     setShowBulkModal(false);
     toast.success(`Added ${parsed.length} products to the list!`);
+  };
+
+  // Download Excel Template for Bulk Add Products
+  const handleDownloadBulkTemplate = () => {
+    const templateRows = [
+      ['Product Name', 'Code', 'Category', 'Product Type'],
+      ['Halal Whole Beef Roast, Seasoned', 'PRD-01', 'Meat & Poultry', 'Processed'],
+      ['Halal Chicken Breast, Boneless', 'PRD-02', 'Meat & Poultry', 'Raw / Chilled'],
+      ['Halal Burger Patties', '', '', '']
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(templateRows);
+    ws['!cols'] = [{ wch: 38 }, { wch: 18 }, { wch: 24 }, { wch: 18 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Products');
+    XLSX.writeFile(wb, 'HFA_Bulk_Products_Template.xlsx');
+    toast.success('Downloaded Excel template!');
+  };
+
+  // Upload Excel (.xlsx, .xls, .csv) Handler for Bulk Add Products
+  const handleBulkExcelUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const firstSheet = wb.SheetNames[0];
+      if (!firstSheet) {
+        toast.error('The uploaded spreadsheet has no worksheets.');
+        return;
+      }
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { header: 1, defval: '' });
+      if (!rows || rows.length === 0) {
+        toast.error('No rows found in the uploaded spreadsheet.');
+        return;
+      }
+
+      // Detect header row & column indices
+      const firstRowNorm = rows[0].map(cell => String(cell ?? '').trim().toLowerCase());
+      const hasHeader = firstRowNorm.some(h =>
+        h.includes('product') || h === 'name' || h === 'code' || h.includes('category')
+      );
+
+      let nameCol = 0;
+      let codeCol = 1;
+      let catCol = 2;
+      let typeCol = 3;
+      let dataRows = rows;
+
+      if (hasHeader) {
+        const findCol = (preds, fallback) => {
+          const idx = firstRowNorm.findIndex(preds);
+          return idx !== -1 ? idx : fallback;
+        };
+        nameCol = findCol(h => h === 'product name' || h === 'name' || h.includes('product name') || (h.includes('product') && !h.includes('type') && !h.includes('code')), 0);
+        codeCol = findCol(h => h === 'code' || h.includes('product code') || h === 'sku' || h === 'barcode', 1);
+        catCol = findCol(h => h === 'category' || h.includes('category'), 2);
+        typeCol = findCol(h => h === 'product type' || h === 'type' || h.includes('product type'), 3);
+        dataRows = rows.slice(1);
+      }
+
+      const cleanCell = (val) => {
+        const s = String(val ?? '').trim();
+        return s === '-' ? '' : s;
+      };
+
+      const parsed = [];
+      dataRows.forEach((row, idx) => {
+        if (!Array.isArray(row)) return;
+        const name = cleanCell(row[nameCol]);
+        if (!name) return;
+        const code = cleanCell(row[codeCol]);
+        const category = cleanCell(row[catCol]);
+        const rawType = cleanCell(row[typeCol]);
+        parsed.push({
+          id: Date.now() + idx + Math.random(),
+          name,
+          code,
+          category,
+          product_type: PRODUCT_TYPES.includes(rawType) ? rawType : 'Processed',
+          application_type: 'Direct',
+          status: 'approved',
+          description: ''
+        });
+      });
+
+      if (parsed.length === 0) {
+        toast.error('No valid product rows found in the spreadsheet.');
+        return;
+      }
+
+      if (products.length === 1 && !products[0].name.trim()) {
+        setProducts(parsed);
+      } else {
+        setProducts(prev => [...prev, ...parsed]);
+      }
+
+      setShowBulkModal(false);
+      toast.success(`Imported ${parsed.length} product(s) from ${file.name}!`);
+    } catch (err) {
+      console.error('Excel parse error:', err);
+      toast.error('Failed to read spreadsheet: ' + (err.message || 'Invalid file'));
+    } finally {
+      e.target.value = '';
+    }
   };
 
   // Submit Batch Products
@@ -1647,10 +1753,78 @@ export default function AdminDirectProduct() {
             </div>
 
             <div style={{ padding: 24 }}>
+              {/* EXCEL UPLOAD & TEMPLATE BAR */}
+              <div style={{
+                background: '#f0fdf4',
+                border: '1.5px dashed #86efac',
+                borderRadius: 10,
+                padding: '14px 16px',
+                marginBottom: 16,
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10
+              }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: '#14532d' }}>Upload Excel or CSV File</div>
+                  <div style={{ fontSize: 11.5, color: '#166534', marginTop: 2 }}>
+                    Columns: <strong>Product Name</strong>, <strong>Code</strong> (optional), <strong>Category</strong> (optional), <strong>Product Type</strong> (optional)
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBulkTemplate}
+                    style={{
+                      background: '#ffffff',
+                      color: '#047857',
+                      border: '1px solid #6ee7b7',
+                      borderRadius: 6,
+                      padding: '7px 12px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5
+                    }}
+                  >
+                    <Download size={14} /> Download Template (.xlsx)
+                  </button>
+                  <input
+                    ref={bulkFileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleBulkExcelUpload}
+                    style={{ display: 'none' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => bulkFileInputRef.current?.click()}
+                    style={{
+                      background: '#059669',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: 6,
+                      padding: '7px 14px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5
+                    }}
+                  >
+                    <Upload size={14} /> Upload Excel File
+                  </button>
+                </div>
+              </div>
+
               <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, fontSize: 12, color: '#475569', marginBottom: 14 }}>
-                <strong style={{ color: '#0f172a' }}>Format guidelines:</strong>
+                <strong style={{ color: '#0f172a' }}>Or paste text line by line:</strong>
                 <p style={{ margin: '4px 0 0' }}>
-                  Enter or paste product names line by line. Separate product name, code, and category using double pipe (<code>||</code>). Commas (<code>,</code>) within product names are preserved.
+                  Separate product name, code, and category using double pipe (<code>||</code>). Commas (<code>,</code>) within product names are preserved.
                 </p>
                 <div style={{ background: '#e2e8f0', padding: 6, borderRadius: 4, fontFamily: 'monospace', marginTop: 6 }}>
                   Halal Whole Beef Roast, Seasoned || PRD-01 || Meat & Poultry<br />

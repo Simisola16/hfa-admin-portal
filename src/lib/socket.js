@@ -7,7 +7,12 @@ export function getSocket(token) {
     const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000';
     
     socket = io(backendUrl, {
-      auth: { token },
+      auth: {
+        token,
+        client_platform: 'web',
+        client_mode: 'web',
+        client_app_name: 'Admin Portal'
+      },
       transports: ['websocket', 'polling'],
       autoConnect: true,
       reconnection: true,

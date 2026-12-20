@@ -51,6 +51,7 @@ export default function AdminReviewCertificate() {
   const [approving, setApproving] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [isEditingProducts, setIsEditingProducts] = useState(false);
   const [applicationData, setApplicationData] = useState(null);
 
 
@@ -81,6 +82,7 @@ export default function AdminReviewCertificate() {
   });
 
   const [previewTimestamp, setPreviewTimestamp] = useState(Date.now());
+  const [previewPdfUrl, setPreviewPdfUrl] = useState(null);
 
   const [newProdName, setNewProdName] = useState('');
   const [newProdCode, setNewProdCode] = useState('');
@@ -207,8 +209,8 @@ export default function AdminReviewCertificate() {
       }
       setLogsheetCategory(detectedLogsheetCat);
 
-      // Initial products from siteProdRes
-      const siteProdData = siteProdRes?.data || {};
+      // Initial products from siteProdRes (api.get returns JSON body directly without Axios .data wrapper)
+      const siteProdData = Array.isArray(siteProdRes?.products) ? siteProdRes : (siteProdRes?.data || {});
       let fetchedSiteProducts = Array.isArray(siteProdData.products) ? [...siteProdData.products] : [];
 
       // Multi-tier Fallback if site-products endpoint returned 0 products
@@ -217,22 +219,11 @@ export default function AdminReviewCertificate() {
 
         const findExistingFallbackKey = (p) => {
           const pId = p._id ? (p._id.toString ? p._id.toString() : p._id) : (p.id || '');
-          const name = (p.name || p.title || p.product_name || '').trim().toLowerCase();
-          const code = (p.code || p.barcode || '').trim().toLowerCase();
+          if (!pId) return null;
 
           for (const [k, existing] of fallbackMap.entries()) {
             const existingId = existing.id ? String(existing.id) : '';
-            const existingName = (existing.name || '').trim().toLowerCase();
-            const existingCode = (existing.code || existing.barcode || '').trim().toLowerCase();
-
-            if (pId && existingId && pId === existingId) return k;
-            if (name && existingName && name === existingName) {
-              if (code && existingCode) {
-                if (code === existingCode) return k;
-              } else if (!code && !existingCode) {
-                return k;
-              }
-            }
+            if (existingId && pId === existingId) return k;
           }
           return null;
         };
@@ -375,7 +366,7 @@ export default function AdminReviewCertificate() {
         : (resolvedProducts.length > 0
           ? resolvedProducts.map((p, idx) => ({
             name: typeof p === 'string' ? p : p.name,
-            code: typeof p === 'object' && p.code ? p.code : `GEN-${String(idx + 1).padStart(2, '0')}`,
+            code: typeof p === 'object' && p.code ? p.code : '',
             category: typeof p === 'object' && p.category ? p.category : 'Halal Certified',
             barcode: typeof p === 'object' && p.barcode ? p.barcode : ''
           }))
@@ -436,26 +427,10 @@ export default function AdminReviewCertificate() {
           }
         });
 
-        // If the certificate had products from other sites or no matching items for this facility, default to all site products
+        // Only apply site-filtered matches when any matched; never auto-dump all site products onto the certificate
         if (filteredDetails.length > 0) {
           resolvedDetails = filteredDetails;
-        } else {
-          resolvedDetails = fetchedSiteProducts.map((p, idx) => ({
-            id: p.id || p._id,
-            name: p.name,
-            code: p.code || p.barcode || `PRD-${String(idx + 1).padStart(2, '0')}`,
-            category: p.category || 'Halal Certified',
-            barcode: p.barcode || ''
-          }));
         }
-      } else if (resolvedDetails.length === 0 && fetchedSiteProducts.length > 0) {
-        resolvedDetails = fetchedSiteProducts.map((p, idx) => ({
-          id: p.id || p._id,
-          name: p.name,
-          code: p.code || p.barcode || `PRD-${String(idx + 1).padStart(2, '0')}`,
-          category: p.category || 'Halal Certified',
-          barcode: p.barcode || ''
-        }));
       }
 
       const finalProductsCovered = resolvedDetails.map(p => p.name);
@@ -518,7 +493,7 @@ export default function AdminReviewCertificate() {
         certificate_type: resolvedCertType,
         company_name: c.company_name || client?.company_name || client?.full_name || c.application_id?.establishment_name || '',
         product_category: resolvedCategory,
-        company_address: c.company_address || client?.address || c.application_id?.establishment_address || '',
+        company_address: (c.company_address || '').trim(),
         manufacturing_address: (c.manufacturing_address || '').trim(),
         scope: resolvedCategory,
         issue_date: c.issue_date ? new Date(c.issue_date).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
@@ -554,15 +529,16 @@ export default function AdminReviewCertificate() {
     }
   }, [certId]);
 
-  // Check if a site product is currently picked for certificate (strictly by product ID)
+  // Check if a site product is currently picked for certificate (by ID first, then by name/code)
   const isProductSelected = (prod) => {
     if (!prod) return false;
     const prodId = typeof prod === 'object' ? (prod._id || prod.id) : null;
     if (prodId) {
-      return form.product_details.some(p => {
+      const idMatched = form.product_details.some(p => {
         const pId = p._id || p.id;
         return pId && String(pId) === String(prodId);
       });
+      if (idMatched) return true;
     }
 
     const prodName = typeof prod === 'string' ? prod.trim().toLowerCase() : (prod.name || '').trim().toLowerCase();
@@ -570,15 +546,18 @@ export default function AdminReviewCertificate() {
     if (!prodName) return false;
 
     return form.product_details.some(p => {
+      if (prodId && (p._id || p.id)) return false;
       const pName = (p.name || '').trim().toLowerCase();
+      if (pName !== prodName) return false;
       const pCode = (p.code || p.barcode || '').trim().toLowerCase();
-      return pName === prodName && pCode === prodCode;
+      if (prodCode && pCode) return pCode === prodCode;
+      return true;
     });
   };
 
   // Toggle selection of a product from the site inventory
   const handleToggleProduct = (prod) => {
-    if (!prod) return;
+    if (!isEditingProducts || !prod) return;
     const prodName = (prod.name || '').trim();
     if (!prodName && !prod.id && !prod._id) return;
 
@@ -610,7 +589,7 @@ export default function AdminReviewCertificate() {
       }));
     } else {
       // Select / Add
-      const newCode = prod.code || prod.barcode || `PRD-${String(form.product_details.length + 1).padStart(2, '0')}`;
+      const newCode = prod.code || prod.barcode || '';
       const newCat = prod.category || 'Halal Certified';
       const newItem = {
         id: prod.id || prod._id || `p_${Date.now()}`,
@@ -632,6 +611,7 @@ export default function AdminReviewCertificate() {
 
   // Select all products visible in the site inventory list
   const handleSelectAllSiteProducts = (productsToSelect) => {
+    if (!isEditingProducts) return;
     const list = productsToSelect || siteProducts;
     if (list.length === 0) return;
 
@@ -641,7 +621,7 @@ export default function AdminReviewCertificate() {
         toAdd.push({
           id: p.id || p._id || `p_${Date.now()}_${idx}`,
           name: p.name,
-          code: p.code || p.barcode || `PRD-${String(form.product_details.length + toAdd.length + 1).padStart(2, '0')}`,
+          code: p.code || p.barcode || '',
           category: p.category || 'Halal Certified',
           barcode: p.barcode || '',
           description: p.description || ''
@@ -666,6 +646,7 @@ export default function AdminReviewCertificate() {
 
   // Deselect all products from certificate
   const handleDeselectAllSiteProducts = () => {
+    if (!isEditingProducts) return;
     setForm(f => ({
       ...f,
       product_details: [],
@@ -674,10 +655,14 @@ export default function AdminReviewCertificate() {
     toast.success('Deselected all products from certificate.');
   };
 
-  // Update specific field on a selected product (e.g. code or category)
+  // Update specific field on a selected product (e.g. name, code or category)
   const handleUpdateProductDetail = (index, field, value) => {
     const updated = [...form.product_details];
-    updated[index] = { ...updated[index], [field]: value };
+    updated[index] = {
+      ...updated[index],
+      [field]: value,
+      ...(field === 'name' ? { description: value } : {})
+    };
     const updatedCovered = updated.map(p => p.name);
     setForm(f => ({
       ...f,
@@ -691,7 +676,7 @@ export default function AdminReviewCertificate() {
     const nextIndex = form.product_details.length + 1;
     const newItem = {
       name: '',
-      code: `PRD-${String(nextIndex).padStart(2, '0')}`,
+      code: '',
       category: form.product_category || 'Halal Certified',
       barcode: ''
     };
@@ -709,7 +694,7 @@ export default function AdminReviewCertificate() {
       toast.error('Please enter product name.');
       return;
     }
-    const newCode = newProdCode.trim() || `PRD-${String(form.product_details.length + 1).padStart(2, '0')}`;
+    const newCode = newProdCode.trim();
     const newCat = newProdCat.trim() || form.product_category || 'Halal Certified';
 
     const newItem = {
@@ -782,14 +767,16 @@ export default function AdminReviewCertificate() {
         original_cycle_start_date: form.original_cycle_start_date,
         certification_start_date: form.certification_start_date,
         expiry_date: form.expiry_date,
-        products_covered: isSaveSurv ? [] : form.products_covered,
+        products_covered: isSaveSurv ? [] : form.product_details.map(p => p.name).filter(Boolean),
         product_details: isSaveSurv ? [] : form.product_details,
         product_table_columns: form.product_table_columns || 2,
-        review_notes: form.review_notes
+        review_notes: form.review_notes,
+        ...(previewPdfUrl ? { certificate_url: previewPdfUrl, is_custom_upload: false } : {})
       };
 
       const res = await api.put(`/api/certificates/${certId}`, payload);
       setCert(res.data?.data || res.data);
+      setPreviewPdfUrl(null);
       if (!silent) toast.success('Certificate changes saved.');
       return true;
     } catch (err) {
@@ -820,9 +807,6 @@ export default function AdminReviewCertificate() {
 
     setRegenerating(true);
     try {
-      // First save current inputs
-      await handleSave(true);
-
       const isRegenSurv = form.certificate_type === 'SURVEILLANCE LETTER' || String(form.certificate_type || '').toUpperCase().includes('SURVEILLANCE');
       const res = await api.post(`/api/certificates/${certId}/regenerate`, {
         certificate_number: form.certificate_number,
@@ -838,24 +822,19 @@ export default function AdminReviewCertificate() {
         original_cycle_start_date: form.original_cycle_start_date,
         certification_start_date: form.certification_start_date,
         expiry_date: form.expiry_date,
-        products_covered: isRegenSurv ? [] : form.products_covered,
+        products_covered: isRegenSurv ? [] : form.product_details.map(p => p.name).filter(Boolean),
         product_details: isRegenSurv ? [] : form.product_details,
         product_table_columns: form.product_table_columns || 2,
-        force_regenerate: true
+        force_regenerate: true,
+        preview_only: true
       });
 
       const newCertUrl = res.certificateUrl || res.data?.certificateUrl || res.data?.data?.certificate_url;
       if (newCertUrl) {
-        setCert(prev => ({
-          ...prev,
-          certificate_url: newCertUrl,
-          is_custom_upload: false,
-          uploaded_filename: null
-        }));
+        setPreviewPdfUrl(newCertUrl);
         setPreviewTimestamp(Date.now());
-        toast.success('Certificate PDF regenerated successfully!');
+        toast.success('Preview regenerated! Click Save Changes or Send to Client to apply.');
       } else {
-        fetchCertificate();
         setPreviewTimestamp(Date.now());
         toast.success('Certificate preview refreshed!');
       }
@@ -938,7 +917,7 @@ export default function AdminReviewCertificate() {
         original_cycle_start_date: form.original_cycle_start_date,
         certification_start_date: form.certification_start_date,
         expiry_date: form.expiry_date,
-        products_covered: isApproveSurv ? [] : form.products_covered,
+        products_covered: isApproveSurv ? [] : form.product_details.map(p => p.name).filter(Boolean),
         product_details: isApproveSurv ? [] : form.product_details,
         product_table_columns: form.product_table_columns || 2,
         review_notes: form.review_notes
@@ -1032,7 +1011,7 @@ export default function AdminReviewCertificate() {
   const isUnderReview = cert?.status === 'under_review' || cert?.status === 'draft';
   const isGso = form.certificate_type === 'GSO MEAT' || form.certificate_type === 'GSO NON MEAT' || form.certificate_type === 'SMIIC' || (form.certificate_type && (form.certificate_type.includes('GSO') || form.certificate_type.includes('SMIIC')));
   const isSurvLetter = form.certificate_type === 'SURVEILLANCE LETTER' || String(form.certificate_type || '').toUpperCase().includes('SURVEILLANCE');
-  const rawPdfUrl = getPdfUrl(cert?.certificate_url);
+  const rawPdfUrl = getPdfUrl(previewPdfUrl || cert?.certificate_url);
   const pdfUrl = rawPdfUrl ? (rawPdfUrl.includes('?') ? `${rawPdfUrl}&t=${previewTimestamp}` : `${rawPdfUrl}?t=${previewTimestamp}`) : '';
 
   return (
@@ -1168,6 +1147,7 @@ export default function AdminReviewCertificate() {
             }}>
               {pdfUrl ? (
                 <iframe
+                  key={pdfUrl}
                   src={`${pdfUrl}#toolbar=0&navpanes=0&scrollbar=1`}
                   title="Certificate PDF Preview"
                   style={{ width: '100%', height: '100%', border: 'none' }}
@@ -1378,10 +1358,10 @@ export default function AdminReviewCertificate() {
                     Registered Business Address <span style={{ color: '#dc2626' }}>*</span>
                   </label>
                   <textarea
-                    rows={1}
+                    rows={2}
                     required
                     className="form-control"
-                    style={{ minHeight: 42, height: 42, fontSize: 12.5, resize: 'vertical' }}
+                    style={{ minHeight: 52, fontSize: 12.5, resize: 'vertical' }}
                     value={form.company_address}
                     onChange={e => setForm({ ...form, company_address: e.target.value })}
                     placeholder="Head office / registered legal business address"
@@ -1405,9 +1385,9 @@ export default function AdminReviewCertificate() {
                     )}
                   </div>
                   <textarea
-                    rows={1}
+                    rows={2}
                     className="form-control"
-                    style={{ minHeight: 42, height: 42, fontSize: 12.5, resize: 'vertical' }}
+                    style={{ minHeight: 52, fontSize: 12.5, resize: 'vertical' }}
                     value={form.manufacturing_address}
                     onChange={e => setForm({ ...form, manufacturing_address: e.target.value })}
                     placeholder="Physical site location where certified products are manufactured (Optional)"
@@ -1722,17 +1702,48 @@ export default function AdminReviewCertificate() {
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                   <button
                     type="button"
+                    className={isEditingProducts ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                    onClick={() => setIsEditingProducts(prev => !prev)}
+                    style={{
+                      fontSize: 11.5,
+                      padding: '4px 12px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      ...(isEditingProducts
+                        ? { background: '#16a34a', borderColor: '#16a34a', color: '#ffffff' }
+                        : { borderColor: '#047857', color: '#047857', fontWeight: 700 })
+                    }}
+                  >
+                    {isEditingProducts ? <Check size={13} /> : <Lock size={13} />}
+                    {isEditingProducts ? 'Done Editing' : 'Edit Product'}
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-outline btn-sm"
+                    disabled={!isEditingProducts}
                     onClick={() => handleSelectAllSiteProducts(filteredSiteProducts)}
-                    style={{ fontSize: 11.5, padding: '4px 10px' }}
+                    style={{
+                      fontSize: 11.5,
+                      padding: '4px 10px',
+                      opacity: isEditingProducts ? 1 : 0.5,
+                      cursor: isEditingProducts ? 'pointer' : 'not-allowed'
+                    }}
                   >
                     Select All ({filteredSiteProducts.length})
                   </button>
                   <button
                     type="button"
                     className="btn btn-outline btn-sm"
+                    disabled={!isEditingProducts}
                     onClick={handleDeselectAllSiteProducts}
-                    style={{ fontSize: 11.5, padding: '4px 10px', color: '#dc2626' }}
+                    style={{
+                      fontSize: 11.5,
+                      padding: '4px 10px',
+                      color: '#dc2626',
+                      opacity: isEditingProducts ? 1 : 0.5,
+                      cursor: isEditingProducts ? 'pointer' : 'not-allowed'
+                    }}
                   >
                     Deselect All
                   </button>
@@ -1885,16 +1896,18 @@ export default function AdminReviewCertificate() {
                         <th style={{ width: 40, padding: '8px 10px', textAlign: 'center' }}>
                           <input
                             type="checkbox"
+                            disabled={!isEditingProducts}
                             checked={filteredSiteProducts.length > 0 && filteredSiteProducts.every(item => isProductSelected(item))}
                             onChange={(e) => {
+                              if (!isEditingProducts) return;
                               if (e.target.checked) {
                                 handleSelectAllSiteProducts(filteredSiteProducts);
                               } else {
                                 handleDeselectAllSiteProducts();
                               }
                             }}
-                            style={{ cursor: 'pointer', accentColor: '#16a34a', width: 15, height: 15 }}
-                            title="Select/Deselect All Displayed Products"
+                            style={{ cursor: isEditingProducts ? 'pointer' : 'not-allowed', accentColor: '#16a34a', width: 15, height: 15, opacity: isEditingProducts ? 1 : 0.6 }}
+                            title={isEditingProducts ? 'Select/Deselect All Displayed Products' : 'Click "Edit Product" to enable selection'}
                           />
                         </th>
                         <th style={{ width: 44, padding: '8px 6px', textAlign: 'center' }}>#</th>
@@ -1916,20 +1929,21 @@ export default function AdminReviewCertificate() {
                           return (
                             <tr
                               key={prod._id || prod.id || itemIndex}
-                              onClick={() => handleToggleProduct(prod)}
+                              onClick={() => isEditingProducts && handleToggleProduct(prod)}
                               style={{
                                 borderBottom: '1px solid #f1f5f9',
                                 background: selected ? '#f0fdf4' : (itemIndex % 2 === 0 ? '#ffffff' : '#fafafa'),
-                                cursor: 'pointer',
+                                cursor: isEditingProducts ? 'pointer' : 'default',
                                 transition: 'background-color 0.15s ease'
                               }}
                             >
                               <td style={{ textAlign: 'center', padding: '8px 10px' }} onClick={e => e.stopPropagation()}>
                                 <input
                                   type="checkbox"
+                                  disabled={!isEditingProducts}
                                   checked={selected}
-                                  onChange={() => handleToggleProduct(prod)}
-                                  style={{ cursor: 'pointer', accentColor: '#16a34a', width: 15, height: 15 }}
+                                  onChange={() => isEditingProducts && handleToggleProduct(prod)}
+                                  style={{ cursor: isEditingProducts ? 'pointer' : 'not-allowed', accentColor: '#16a34a', width: 15, height: 15, opacity: isEditingProducts ? 1 : 0.65 }}
                                 />
                               </td>
                               <td style={{ textAlign: 'center', color: '#94a3b8', fontWeight: 600, fontSize: 11 }}>{itemIndex + 1}</td>

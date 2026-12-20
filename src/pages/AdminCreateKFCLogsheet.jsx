@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
 import {
   UploadCloud, ChevronLeft, Building, FileText, CheckCircle2,
   PenTool, Check, Lock, X, Download, Printer,
-  Package, Mail, User, MapPin, AlertCircle, Calendar, Plus, Trash2, RotateCcw
+  Package, Mail, User, MapPin, AlertCircle, Calendar, Plus, Trash2, RotateCcw,
+  Search, RefreshCw, Building2, Sparkles, CheckSquare, Square, Layers
 } from 'lucide-react';
 import { getPdfUrl } from '../lib/pdfUtils';
 import { useAuth } from '../context/AuthContext';
@@ -56,6 +57,194 @@ export default function AdminCreateKFCLogsheet() {
     confirmed: false
   });
 
+  // KFC HQ Requested Franchises & Product Picker State
+  const [requestedFranchises, setRequestedFranchises] = useState([]);
+  const [kfcLoading, setKfcLoading] = useState(false);
+  const [kfcError, setKfcError] = useState('');
+  const [includeCompletedRequests, setIncludeCompletedRequests] = useState(false);
+  const [franchiseSearchQuery, setFranchiseSearchQuery] = useState('');
+  const [showFranchiseSuggestions, setShowFranchiseSuggestions] = useState(false);
+  const [selectedFranchiseKey, setSelectedFranchiseKey] = useState('');
+  const [pickedRequestIds, setPickedRequestIds] = useState([]);
+  const [productPickerSearch, setProductPickerSearch] = useState('');
+  const [autoFilledNotice, setAutoFilledNotice] = useState(null);
+  const franchiseSearchRef = useRef(null);
+
+  const selectedFranchise = useMemo(
+    () => requestedFranchises.find(f => f.franchiseKey === selectedFranchiseKey) || null,
+    [requestedFranchises, selectedFranchiseKey]
+  );
+
+  const filteredFranchises = useMemo(() => {
+    const q = franchiseSearchQuery.trim().toLowerCase();
+    if (!q) return requestedFranchises;
+    return requestedFranchises.filter(f =>
+      f.franchiseName?.toLowerCase().includes(q) ||
+      f.contactPerson?.toLowerCase().includes(q) ||
+      f.contactEmail?.toLowerCase().includes(q) ||
+      f.companyAddress?.toLowerCase().includes(q) ||
+      (f.products || []).some(p =>
+        p.productName?.toLowerCase().includes(q) ||
+        p.productCode?.toLowerCase().includes(q) ||
+        p.supplier?.toLowerCase().includes(q)
+      )
+    );
+  }, [requestedFranchises, franchiseSearchQuery]);
+
+  const allRequestedProductCards = useMemo(() => {
+    const list = [];
+    for (const fran of requestedFranchises) {
+      for (const p of (fran.products || [])) {
+        list.push({ ...p, _franchise: fran });
+      }
+    }
+    return list;
+  }, [requestedFranchises]);
+
+  const visiblePickerProducts = useMemo(() => {
+    const base = selectedFranchise
+      ? (selectedFranchise.products || []).map(p => ({ ...p, _franchise: selectedFranchise }))
+      : allRequestedProductCards;
+    const q = productPickerSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(p =>
+      p.productName?.toLowerCase().includes(q) ||
+      p.productCode?.toLowerCase().includes(q) ||
+      p.supplier?.toLowerCase().includes(q) ||
+      p.productCategory?.toLowerCase().includes(q) ||
+      p.manufacturer?.toLowerCase().includes(q) ||
+      p._franchise?.franchiseName?.toLowerCase().includes(q)
+    );
+  }, [selectedFranchise, allRequestedProductCards, productPickerSearch]);
+
+  const syncFormProductsFromPicker = (fran, nextIds, prevProducts) => {
+    const pickedSet = new Set(nextIds.map(String));
+    const franProducts = fran?.products || [];
+    const pickedRows = franProducts
+      .filter(p => pickedSet.has(String(p.requestId)))
+      .map(p => ({
+        name: p.productName || '',
+        code: p.productCode || p.referenceCode || '',
+        kfc_request_id: p.requestId,
+        supplier: p.supplier || '',
+        category: p.productCategory || ''
+      }));
+
+    // Preserve any manually added custom rows that aren't bound to a KFC request
+    const manualRows = (prevProducts || []).filter(p => !p.kfc_request_id && (p.name?.trim() || p.code?.trim()));
+    const combined = [...pickedRows, ...manualRows];
+    return combined.length > 0 ? combined : [{ name: '', code: '' }];
+  };
+
+  const handleSelectFranchise = (fran, specificRequestId = null) => {
+    if (!fran) return;
+    const allProducts = fran.products || [];
+    let defaultIds = [];
+    if (specificRequestId) {
+      defaultIds = [String(specificRequestId)];
+    } else {
+      const pendingIds = allProducts.filter(p => !p.isCompleted).map(p => String(p.requestId));
+      defaultIds = pendingIds.length > 0 ? pendingIds : allProducts.map(p => String(p.requestId));
+    }
+
+    const pickedItems = allProducts.filter(p => defaultIds.includes(String(p.requestId)));
+    const firstMfgAddr = pickedItems.find(p => p.manufacturingAddress)?.manufacturingAddress || '';
+    const noteComments = pickedItems.map(p => p.notes).filter(Boolean);
+
+    setSelectedFranchiseKey(fran.franchiseKey);
+    setFranchiseSearchQuery(fran.franchiseName);
+    setShowFranchiseSuggestions(false);
+    setPickedRequestIds(defaultIds);
+    setProductPickerSearch('');
+
+    setForm(prev => ({
+      ...prev,
+      company_name: fran.franchiseName || prev.company_name,
+      contact_person: fran.contactPerson || prev.contact_person || '',
+      contact_email: fran.contactEmail || prev.contact_email || '',
+      company_address: fran.companyAddress || prev.company_address || '',
+      manufacturing_address: firstMfgAddr || prev.manufacturing_address || '',
+      remark: prev.remark?.trim()
+        ? prev.remark
+        : (noteComments.length > 0 ? `KFC HQ Product Request Notes: ${noteComments.join(' | ')}` : prev.remark),
+      products: syncFormProductsFromPicker(fran, defaultIds, prev.products)
+    }));
+
+    const missingFields = [];
+    if (!fran.contactPerson) missingFields.push('Contact Person');
+    if (!fran.contactEmail) missingFields.push('Contact Email');
+    if (!fran.companyAddress) missingFields.push('Company Address');
+
+    setAutoFilledNotice({
+      franchiseName: fran.franchiseName,
+      loadedCount: defaultIds.length,
+      missingFields
+    });
+
+    toast.success(`Loaded ${fran.franchiseName} (${defaultIds.length} requested ${defaultIds.length === 1 ? 'product' : 'products'})`);
+  };
+
+  const handleClearFranchiseSelection = () => {
+    setSelectedFranchiseKey('');
+    setFranchiseSearchQuery('');
+    setPickedRequestIds([]);
+    setAutoFilledNotice(null);
+    setForm(prev => ({
+      ...prev,
+      company_name: '',
+      contact_person: '',
+      contact_email: '',
+      company_address: '',
+      manufacturing_address: '',
+      products: [{ name: '', code: '' }]
+    }));
+  };
+
+  const handleTogglePickedProduct = (prodItem) => {
+    if (!selectedFranchise || selectedFranchise.franchiseKey !== prodItem._franchise?.franchiseKey) {
+      handleSelectFranchise(prodItem._franchise, prodItem.requestId);
+      return;
+    }
+
+    const rid = String(prodItem.requestId);
+    const exists = pickedRequestIds.includes(rid);
+    const nextIds = exists
+      ? pickedRequestIds.filter(idVal => idVal !== rid)
+      : [...pickedRequestIds, rid];
+
+    setPickedRequestIds(nextIds);
+    setForm(prev => {
+      const nextProducts = syncFormProductsFromPicker(selectedFranchise, nextIds, prev.products);
+      const nextMfg = !prev.manufacturing_address && !exists && prodItem.manufacturingAddress
+        ? prodItem.manufacturingAddress
+        : prev.manufacturing_address;
+      return {
+        ...prev,
+        manufacturing_address: nextMfg,
+        products: nextProducts
+      };
+    });
+  };
+
+  const handleSelectAllPicked = () => {
+    if (!selectedFranchise) return;
+    const allIds = (selectedFranchise.products || []).map(p => String(p.requestId));
+    setPickedRequestIds(allIds);
+    setForm(prev => ({
+      ...prev,
+      products: syncFormProductsFromPicker(selectedFranchise, allIds, prev.products)
+    }));
+  };
+
+  const handleClearPicked = () => {
+    if (!selectedFranchise) return;
+    setPickedRequestIds([]);
+    setForm(prev => ({
+      ...prev,
+      products: syncFormProductsFromPicker(selectedFranchise, [], prev.products)
+    }));
+  };
+
   const handleAddProduct = () => {
     setForm(prev => ({
       ...prev,
@@ -64,6 +253,10 @@ export default function AdminCreateKFCLogsheet() {
   };
 
   const handleRemoveProduct = (index) => {
+    const target = form.products?.[index];
+    if (target?.kfc_request_id) {
+      setPickedRequestIds(ids => ids.filter(idVal => idVal !== String(target.kfc_request_id)));
+    }
     setForm(prev => {
       const updated = [...(prev.products || [])];
       updated.splice(index, 1);
@@ -119,6 +312,53 @@ export default function AdminCreateKFCLogsheet() {
       .catch(() => {});
   }, []);
 
+  // Load KFC HQ franchises that requested products (only franchises with product requests)
+  const loadKfcRequestedFranchises = async (showCompleted = includeCompletedRequests) => {
+    if (!hasKfcAccess) return;
+    setKfcLoading(true);
+    setKfcError('');
+    try {
+      const res = await api.get('/api/application-logsheets/kfc/requested-franchises', {
+        params: { includeCompleted: showCompleted ? 'true' : 'false' }
+      });
+      const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      setRequestedFranchises(list);
+    } catch (err) {
+      setKfcError(err.message || 'Unable to load KFC HQ product requests.');
+    } finally {
+      setKfcLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!hasKfcAccess || isReadOnly) return;
+    let cancelled = false;
+    api.get('/api/application-logsheets/kfc/requested-franchises', {
+      params: { includeCompleted: includeCompletedRequests ? 'true' : 'false' }
+    })
+      .then(res => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        setRequestedFranchises(list);
+        setKfcError('');
+      })
+      .catch(err => {
+        if (!cancelled) setKfcError(err.message || 'Unable to load KFC HQ product requests.');
+      });
+    return () => { cancelled = true; };
+  }, [hasKfcAccess, isReadOnly, includeCompletedRequests]);
+
+  // Close franchise suggestions dropdown when clicking outside
+  useEffect(() => {
+    const onOutside = (e) => {
+      if (franchiseSearchRef.current && !franchiseSearchRef.current.contains(e.target)) {
+        setShowFranchiseSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, []);
+
   // Fetch Logsheet when viewing existing ID
   const fetchLogsheet = async () => {
     if (!id) return;
@@ -132,7 +372,10 @@ export default function AdminCreateKFCLogsheet() {
         if (Array.isArray(log.products_list) && log.products_list.length > 0) {
           products = log.products_list.map(p => ({
             name: p.name || '',
-            code: p.code || ''
+            code: p.code || '',
+            ...(p.request_id ? { kfc_request_id: p.request_id } : {}),
+            ...(p.supplier ? { supplier: p.supplier } : {}),
+            ...(p.category ? { category: p.category } : {})
           }));
         } else if (log.product_name) {
           const names = log.product_name.split(',').map(s => s.trim()).filter(Boolean);
@@ -163,6 +406,12 @@ export default function AdminCreateKFCLogsheet() {
           document_urls: Array.isArray(log.document_urls) ? log.document_urls : (log.document_url ? [{ name: 'Audit Document', url: log.document_url }] : []),
           confirmed: false
         });
+        if (Array.isArray(log.kfc_request_ids) && log.kfc_request_ids.length > 0) {
+          setPickedRequestIds(log.kfc_request_ids.map(String));
+        }
+        if (log.kfc_franchise_name || log.company_name) {
+          setFranchiseSearchQuery(log.kfc_franchise_name || log.company_name);
+        }
       }
     } catch (err) {
       toast.error('Failed to load KFC logsheet');
@@ -273,8 +522,16 @@ export default function AdminCreateKFCLogsheet() {
         manufacturing_address: (form.manufacturing_address || '').trim(),
         products_list: validProducts.map(p => ({
           name: p.name.trim(),
-          code: (p.code || '').trim()
+          code: (p.code || '').trim(),
+          ...(p.kfc_request_id ? { request_id: String(p.kfc_request_id) } : {}),
+          ...(p.supplier ? { supplier: p.supplier } : {}),
+          ...(p.category ? { category: p.category } : {})
         })),
+        kfc_franchise_name: selectedFranchise?.franchiseName || form.company_name.trim(),
+        kfc_request_ids: Array.from(new Set([
+          ...pickedRequestIds.map(String),
+          ...validProducts.map(p => p.kfc_request_id).filter(Boolean).map(String)
+        ])),
         product_name: validProducts.map(p => p.name.trim()).join(', '),
         product_code: validProducts.map(p => (p.code || '').trim()).filter(Boolean).join(', '),
         comment: (form.remark || '').trim(),
@@ -936,16 +1193,235 @@ export default function AdminCreateKFCLogsheet() {
 
           </div>
         ) : (
-          /* ─── CASE B: STREAMLINED CREATION FORM (strictly the 8 KFC details) ─── */
+          /* ─── CASE B: STREAMLINED CREATION FORM (with KFC HQ Franchise Search & Requested Products Picker) ─── */
           <form onSubmit={handleSubmit} noValidate style={{ padding: '32px 36px', display: 'flex', flexDirection: 'column', gap: 24 }}>
             
+            {/* ── KFC HQ Franchise Search Panel (Only franchises with product requests appear) ── */}
+            <div style={{ background: 'linear-gradient(135deg, #fff5f5 0%, #fffbeb 100%)', border: '1.5px solid #fecaca', borderRadius: 14, padding: '20px 22px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <Sparkles size={17} style={{ color: '#dc2626' }} />
+                    <span style={{ fontSize: 15, fontWeight: 800, color: '#7f1d1d' }}>
+                      Search Franchise (Accepted KFC Products)
+                    </span>
+                    <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 9px', borderRadius: 20, background: '#fee2e2', color: '#991b1b', border: '1px solid #fca5a5' }}>
+                      {kfcLoading ? 'Syncing KFC HQ...' : `${requestedFranchises.length} ${requestedFranchises.length === 1 ? 'Franchise' : 'Franchises'} • ${allRequestedProductCards.length} Accepted ${allRequestedProductCards.length === 1 ? 'Product' : 'Products'}`}
+                    </span>
+                  </div>
+                  <p style={{ fontSize: 12.5, color: '#991b1b', margin: '4px 0 0', opacity: 0.9 }}>
+                    Type to search — only franchises with products accepted from KFC HQ appear here. Selecting one auto-fills all details and loads its accepted products below.
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: '#7f1d1d', cursor: 'pointer', background: '#fff', padding: '5px 10px', borderRadius: 8, border: '1px solid #fecaca' }}>
+                    <input
+                      type="checkbox"
+                      checked={includeCompletedRequests}
+                      onChange={e => setIncludeCompletedRequests(e.target.checked)}
+                      style={{ accentColor: '#dc2626' }}
+                    />
+                    Show completed HFA logsheets
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => loadKfcRequestedFranchises(includeCompletedRequests)}
+                    disabled={kfcLoading}
+                    className="btn btn-outline btn-sm"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#fff', borderColor: '#fca5a5', color: '#b91c1c', fontWeight: 700, fontSize: 12, padding: '6px 12px' }}
+                  >
+                    <RefreshCw size={13} className={kfcLoading ? 'spin' : ''} />
+                    {kfcLoading ? 'Syncing...' : 'Refresh KFC HQ'}
+                  </button>
+                </div>
+              </div>
+
+              {kfcError && (
+                <div style={{ marginBottom: 12, padding: '10px 14px', borderRadius: 10, background: '#fef2f2', border: '1px solid #fca5a5', color: '#991b1b', fontSize: 12.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <AlertCircle size={15} /> {kfcError} You can still fill details manually or click Retry.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => loadKfcRequestedFranchises(includeCompletedRequests)}
+                    style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {/* Live Franchise Search Combobox */}
+              <div ref={franchiseSearchRef} style={{ position: 'relative' }}>
+                <div style={{ position: 'relative' }}>
+                  <Search size={16} style={{ position: 'absolute', left: 13, top: '50%', transform: 'translateY(-50%)', color: selectedFranchise ? '#dc2626' : '#64748b' }} />
+                  <input
+                    type="text"
+                    className="form-control"
+                    value={franchiseSearchQuery}
+                    onFocus={() => setShowFranchiseSuggestions(true)}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setFranchiseSearchQuery(val);
+                      if (selectedFranchise && val.trim().toLowerCase() !== selectedFranchise.franchiseName.toLowerCase()) {
+                        setSelectedFranchiseKey('');
+                      }
+                      setShowFranchiseSuggestions(true);
+                    }}
+                    placeholder={kfcLoading ? 'Loading franchises with product requests from KFC HQ...' : 'Type franchise name, product name, product code, or contact to search...'}
+                    style={{
+                      paddingLeft: 38,
+                      paddingRight: franchiseSearchQuery ? 36 : 14,
+                      height: 46,
+                      fontSize: 14,
+                      fontWeight: 700,
+                      background: '#fff',
+                      borderWidth: 1.5,
+                      borderColor: selectedFranchise ? '#dc2626' : '#cbd5e1',
+                      borderRadius: 10
+                    }}
+                  />
+                  {franchiseSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={handleClearFranchiseSelection}
+                      title="Clear selection"
+                      style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 4 }}
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Floating Franchise Suggestions Dropdown */}
+                {showFranchiseSuggestions && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(100% + 6px)',
+                      left: 0,
+                      right: 0,
+                      zIndex: 70,
+                      background: '#ffffff',
+                      borderRadius: 12,
+                      border: '1.5px solid #dc2626',
+                      boxShadow: '0 14px 30px -5px rgba(0,0,0,0.18)',
+                      maxHeight: 300,
+                      overflowY: 'auto'
+                    }}
+                  >
+                    {kfcLoading && requestedFranchises.length === 0 ? (
+                      <div style={{ padding: '16px', textAlign: 'center', fontSize: 13, color: '#64748b' }}>
+                        Fetching franchises with product requests from KFC HQ...
+                      </div>
+                    ) : filteredFranchises.length > 0 ? (
+                      filteredFranchises.map(fran => {
+                        const isSel = selectedFranchiseKey === fran.franchiseKey;
+                        const previewProds = (fran.products || []).slice(0, 3).map(p => p.productName).join(', ');
+                        return (
+                          <div
+                            key={fran.franchiseKey}
+                            onMouseDown={e => {
+                              e.preventDefault();
+                              handleSelectFranchise(fran);
+                            }}
+                            style={{
+                              padding: '12px 16px',
+                              cursor: 'pointer',
+                              borderBottom: '1px solid #f1f5f9',
+                              background: isSel ? '#fef2f2' : '#ffffff',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 12
+                            }}
+                            onMouseEnter={e => { e.currentTarget.style.background = '#fef2f2'; }}
+                            onMouseLeave={e => { e.currentTarget.style.background = isSel ? '#fef2f2' : '#ffffff'; }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <Building2 size={14} style={{ color: '#dc2626', flexShrink: 0 }} />
+                                <span style={{ fontSize: 14, fontWeight: 800, color: '#0f172a' }}>
+                                  {fran.franchiseName}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 12, color: '#475569', marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {[fran.contactPerson, fran.contactEmail, fran.companyAddress].filter(Boolean).join(' • ') || 'Contact & address editable below'}
+                              </div>
+                              {previewProds && (
+                                <div style={{ fontSize: 11.5, color: '#b91c1c', fontWeight: 600, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                  Accepted Products: {previewProds}{fran.totalProducts > 3 ? ` +${fran.totalProducts - 3} more` : ''}
+                                </div>
+                              )}
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                              <span style={{ fontSize: 11, fontWeight: 800, padding: '3px 9px', borderRadius: 20, background: fran.pendingCount > 0 ? '#fef2f2' : '#f1f5f9', color: fran.pendingCount > 0 ? '#dc2626' : '#475569', border: `1px solid ${fran.pendingCount > 0 ? '#fecaca' : '#cbd5e1'}` }}>
+                                {fran.totalProducts} {fran.totalProducts === 1 ? 'Product' : 'Products'}
+                              </span>
+                              {isSel && <Check size={16} color="#dc2626" strokeWidth={3} />}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div style={{ padding: '16px', fontSize: 13, color: '#64748b', textAlign: 'center' }}>
+                        {requestedFranchises.length === 0
+                          ? 'No accepted product requests from KFC HQ right now. Accept a requested product in KFC Admin first, or enable "Show completed HFA logsheets".'
+                          : `No franchise with accepted KFC products matches "${franchiseSearchQuery}".`}
+                      </div>
+                    )}
+                    <div
+                      onMouseDown={e => {
+                        e.preventDefault();
+                        setShowFranchiseSuggestions(false);
+                      }}
+                      style={{
+                        padding: '7px 14px',
+                        background: '#f8fafc',
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        color: '#64748b',
+                        textAlign: 'right',
+                        borderTop: '1px solid #e2e8f0',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Close ✕
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Selected Franchise Feedback Banner */}
+              {autoFilledNotice && (
+                <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 10, background: autoFilledNotice.missingFields.length > 0 ? '#fffbeb' : '#f0fdf4', border: `1px solid ${autoFilledNotice.missingFields.length > 0 ? '#fde68a' : '#bbf7d0'}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ fontSize: 12.5, color: autoFilledNotice.missingFields.length > 0 ? '#92400e' : '#166534', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <CheckCircle2 size={15} />
+                    <span>
+                      Auto-filled details for <strong>{autoFilledNotice.franchiseName}</strong> ({autoFilledNotice.loadedCount} requested {autoFilledNotice.loadedCount === 1 ? 'product' : 'products'} selected).
+                      {autoFilledNotice.missingFields.length > 0 && ` Missing on KFC request: please fill ${autoFilledNotice.missingFields.join(', ')}.`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearFranchiseSelection}
+                    style={{ background: 'none', border: 'none', color: '#dc2626', fontSize: 12, fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+
             <div style={{ borderBottom: '1px solid #f1f5f9', paddingBottom: 14 }}>
               <h3 style={{ fontSize: 16, fontWeight: 800, color: '#0f172a', margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Building size={18} style={{ color: '#dc2626' }} />
                 Enter KFC Logsheet Details
               </h3>
               <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>
-                Please fill in the required company, contact, and product details below.
+                Review auto-filled company, contact, and product details below before submitting.
               </p>
             </div>
 
@@ -953,9 +1429,16 @@ export default function AdminCreateKFCLogsheet() {
               
               {/* 1. Company Name */}
               <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-                <label className="form-label" style={{ fontWeight: 700, fontSize: 13, marginBottom: 6, display: 'block' }}>
-                  Company Name <span style={{ color: '#dc2626' }}>*</span>
-                </label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <label className="form-label" style={{ fontWeight: 700, fontSize: 13, margin: 0, display: 'block' }}>
+                    Company Name <span style={{ color: '#dc2626' }}>*</span>
+                  </label>
+                  {selectedFranchise && (
+                    <span style={{ fontSize: 11, color: '#dc2626', fontWeight: 700 }}>
+                      Auto-filled · Editable
+                    </span>
+                  )}
+                </div>
                 <input
                   required
                   type="text"
@@ -1036,6 +1519,155 @@ export default function AdminCreateKFCLogsheet() {
                 />
               </div>
 
+              {/* ── Requested Products Picker (Products requested from KFC HQ Portal) ── */}
+              <div style={{ gridColumn: '1 / -1', background: '#ffffff', border: '1.5px solid #fca5a5', borderRadius: 12, padding: 20 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+                  <div>
+                    <label style={{ fontWeight: 800, fontSize: 14, color: '#7f1d1d', margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Layers size={17} style={{ color: '#dc2626' }} />
+                      Pick Accepted Products from KFC HQ
+                      {selectedFranchise && (
+                        <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 20, background: '#fee2e2', color: '#991b1b' }}>
+                          {selectedFranchise.franchiseName}
+                        </span>
+                      )}
+                    </label>
+                    <p style={{ fontSize: 12, color: '#64748b', margin: '3px 0 0' }}>
+                      {selectedFranchise
+                        ? 'Check or uncheck accepted products below to populate Products for Evaluation.'
+                        : 'Select any accepted product from KFC HQ to automatically fill its franchise details and add it below.'}
+                    </p>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {selectedFranchise && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleSelectAllPicked}
+                          className="btn btn-outline btn-sm"
+                          style={{ fontSize: 11.5, fontWeight: 700, padding: '5px 10px', borderColor: '#cbd5e1', color: '#0f172a', background: '#f8fafc' }}
+                        >
+                          Select All ({selectedFranchise.products?.length || 0})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearPicked}
+                          className="btn btn-ghost btn-sm"
+                          style={{ fontSize: 11.5, fontWeight: 700, padding: '5px 10px', color: '#64748b' }}
+                        >
+                          Clear ({pickedRequestIds.length})
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Filter bar inside picker when multiple products exist */}
+                {(selectedFranchise ? (selectedFranchise.products?.length || 0) > 1 : allRequestedProductCards.length > 0) && (
+                  <div style={{ position: 'relative', marginBottom: 12 }}>
+                    <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={productPickerSearch}
+                      onChange={e => setProductPickerSearch(e.target.value)}
+                      placeholder={selectedFranchise ? 'Filter requested products for this franchise...' : 'Search KFC HQ requested products by product name, franchise, supplier, or code...'}
+                      style={{ paddingLeft: 34, height: 36, fontSize: 12.5, background: '#f8fafc' }}
+                    />
+                  </div>
+                )}
+
+                {kfcLoading && visiblePickerProducts.length === 0 ? (
+                  <div style={{ padding: '18px', textAlign: 'center', fontSize: 12.5, color: '#64748b', background: '#f8fafc', borderRadius: 8 }}>
+                    Loading requested products from KFC HQ...
+                  </div>
+                ) : visiblePickerProducts.length === 0 ? (
+                  <div style={{ padding: '16px', textAlign: 'center', fontSize: 12.5, color: '#64748b', background: '#f8fafc', borderRadius: 8, border: '1px dashed #cbd5e1' }}>
+                    {selectedFranchise
+                      ? 'No matching accepted products under this franchise filter.'
+                      : 'No accepted products from KFC HQ available yet. Accept a product request in KFC Admin first, or add products manually below.'}
+                  </div>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 10, maxHeight: 290, overflowY: 'auto', paddingRight: 2 }}>
+                    {visiblePickerProducts.map(item => {
+                      const isPicked = pickedRequestIds.includes(String(item.requestId));
+                      const hasExistingLog = Boolean(item.hfaLogsheetRef);
+                      return (
+                        <button
+                          key={item.requestId}
+                          type="button"
+                          onClick={() => handleTogglePickedProduct(item)}
+                          style={{
+                            textAlign: 'left',
+                            padding: '12px 14px',
+                            borderRadius: 10,
+                            border: `1.5px solid ${isPicked ? '#dc2626' : '#e2e8f0'}`,
+                            background: isPicked ? '#fef2f2' : '#f8fafc',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: 10,
+                            transition: 'all 0.15s ease'
+                          }}
+                        >
+                          <div style={{ marginTop: 2, color: isPicked ? '#dc2626' : '#94a3b8', flexShrink: 0 }}>
+                            {isPicked ? <CheckSquare size={17} /> : <Square size={17} />}
+                          </div>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {item.productName}
+                              </span>
+                              {item.productCategory && (
+                                <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 20, background: '#fff', border: '1px solid #cbd5e1', color: '#334155', flexShrink: 0 }}>
+                                  {item.productCategory}
+                                </span>
+                              )}
+                            </div>
+
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, fontSize: 11.5, color: '#475569' }}>
+                              {!selectedFranchise && item._franchise?.franchiseName && (
+                                <span style={{ fontWeight: 700, color: '#991b1b' }}>
+                                  {item._franchise.franchiseName}
+                                </span>
+                              )}
+                              {item.productCode && (
+                                <code style={{ background: '#e2e8f0', padding: '1px 6px', borderRadius: 4, fontSize: 11, fontWeight: 700, color: '#0f172a' }}>
+                                  {item.productCode}
+                                </code>
+                              )}
+                              {item.supplier && (
+                                <span>Supplier: <strong>{item.supplier}</strong></span>
+                              )}
+                            </div>
+
+                            {(item.manufacturer || item.siteEcCode) && (
+                              <div style={{ fontSize: 11, color: '#64748b', marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {[item.manufacturer && `Mfg: ${item.manufacturer}`, item.siteEcCode && `EC: ${item.siteEcCode}`].filter(Boolean).join(' • ')}
+                              </div>
+                            )}
+
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 5 }}>
+                              <span style={{ fontSize: 10.5, fontWeight: 700, color: item.isCompleted ? '#15803d' : (hasExistingLog ? '#1d4ed8' : '#15803d') }}>
+                                {item.isCompleted
+                                  ? `✓ Logsheet Completed${item.hfaLogsheetRef ? ` (${item.hfaLogsheetRef})` : ''}`
+                                  : hasExistingLog
+                                  ? `✓ Accepted • Logsheet ${item.hfaLogsheetRef} (${item.hfaLogsheetStatus || 'In Progress'})`
+                                  : `✓ ${item.status || 'Accepted'}`}
+                              </span>
+                              {item.date && (
+                                <span style={{ fontSize: 10.5, color: '#94a3b8' }}>{item.date}</span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* Products Section (Multiple products allowed, code is optional) */}
               <div style={{ gridColumn: '1 / -1', background: '#f8fafc', border: '1.5px solid #e2e8f0', borderRadius: 12, padding: 20 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
@@ -1082,10 +1714,17 @@ export default function AdminCreateKFCLogsheet() {
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                        <span style={{ fontSize: 12, fontWeight: 800, color: '#dc2626', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                          Product #{idx + 1}
-                        </span>
-                        {(form.products || []).length > 1 && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: 12, fontWeight: 800, color: '#dc2626', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                            Product #{idx + 1}
+                          </span>
+                          {prod.kfc_request_id && (
+                            <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 20, background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' }}>
+                              From KFC HQ Request
+                            </span>
+                          )}
+                        </div>
+                        {((form.products || []).length > 1 || prod.kfc_request_id) && (
                           <button
                             type="button"
                             onClick={() => handleRemoveProduct(idx)}

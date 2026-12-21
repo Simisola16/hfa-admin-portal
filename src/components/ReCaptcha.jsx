@@ -3,42 +3,40 @@ import { RECAPTCHA_ENABLED, RECAPTCHA_SITE_KEY } from '../lib/recaptcha';
 
 let scriptLoadPromise = null;
 
-function loadRecaptchaScript() {
+function loadTurnstileScript() {
   if (typeof window === 'undefined') return Promise.reject(new Error('Window unavailable'));
-  if (window.grecaptcha && typeof window.grecaptcha.render === 'function') {
-    return Promise.resolve(window.grecaptcha);
+  if (window.turnstile && typeof window.turnstile.render === 'function') {
+    return Promise.resolve(window.turnstile);
   }
   if (scriptLoadPromise) return scriptLoadPromise;
 
   scriptLoadPromise = new Promise((resolve, reject) => {
-    const callbackName = '__hfaRecaptchaOnLoad';
+    const callbackName = '__hfaTurnstileOnLoad';
     window[callbackName] = () => {
-      if (window.grecaptcha && typeof window.grecaptcha.render === 'function') {
-        resolve(window.grecaptcha);
-      } else if (window.grecaptcha?.ready) {
-        window.grecaptcha.ready(() => resolve(window.grecaptcha));
+      if (window.turnstile && typeof window.turnstile.render === 'function') {
+        resolve(window.turnstile);
       } else {
-        reject(new Error('reCAPTCHA failed to initialize'));
+        reject(new Error('Turnstile failed to initialize'));
       }
     };
 
-    const existing = document.querySelector('script[data-hfa-recaptcha="true"]');
+    const existing = document.querySelector('script[data-hfa-turnstile="true"]');
     if (existing) {
       existing.addEventListener('error', () => {
         scriptLoadPromise = null;
-        reject(new Error('Failed to load Google reCAPTCHA script'));
+        reject(new Error('Failed to load Cloudflare Turnstile script'));
       });
       return;
     }
 
     const script = document.createElement('script');
-    script.src = `https://www.google.com/recaptcha/api.js?onload=${callbackName}&render=explicit`;
+    script.src = `https://challenges.cloudflare.com/turnstile/v0/api.js?onload=${callbackName}&render=explicit`;
     script.async = true;
     script.defer = true;
-    script.setAttribute('data-hfa-recaptcha', 'true');
+    script.setAttribute('data-hfa-turnstile', 'true');
     script.onerror = () => {
       scriptLoadPromise = null;
-      reject(new Error('Failed to load Google reCAPTCHA script'));
+      reject(new Error('Failed to load Cloudflare Turnstile script'));
     };
     document.head.appendChild(script);
   });
@@ -57,9 +55,9 @@ const ReCaptcha = forwardRef(function ReCaptcha({ onChange }, ref) {
   useImperativeHandle(ref, () => ({
     reset: () => {
       onChangeRef.current?.('');
-      if (widgetIdRef.current !== null && window.grecaptcha?.reset) {
+      if (widgetIdRef.current !== null && window.turnstile?.reset) {
         try {
-          window.grecaptcha.reset(widgetIdRef.current);
+          window.turnstile.reset(widgetIdRef.current);
         } catch {
           // Ignore reset errors if widget was unmounted
         }
@@ -71,12 +69,13 @@ const ReCaptcha = forwardRef(function ReCaptcha({ onChange }, ref) {
     if (!RECAPTCHA_ENABLED) return;
     let cancelled = false;
 
-    loadRecaptchaScript()
-      .then((grecaptcha) => {
+    loadTurnstileScript()
+      .then((turnstile) => {
         if (cancelled || !containerRef.current) return;
         containerRef.current.innerHTML = '';
-        widgetIdRef.current = grecaptcha.render(containerRef.current, {
+        widgetIdRef.current = turnstile.render(containerRef.current, {
           sitekey: RECAPTCHA_SITE_KEY,
+          theme: 'light',
           callback: (token) => onChangeRef.current?.(token || ''),
           'expired-callback': () => onChangeRef.current?.(''),
           'error-callback': () => onChangeRef.current?.(''),
@@ -88,6 +87,13 @@ const ReCaptcha = forwardRef(function ReCaptcha({ onChange }, ref) {
 
     return () => {
       cancelled = true;
+      if (widgetIdRef.current !== null && window.turnstile?.remove) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // ignore
+        }
+      }
       widgetIdRef.current = null;
     };
   }, []);
@@ -99,7 +105,7 @@ const ReCaptcha = forwardRef(function ReCaptcha({ onChange }, ref) {
       <div ref={containerRef} />
       {loadError && (
         <p style={{ fontSize: 12, color: '#dc2626', marginTop: 6 }}>
-          Unable to load Google verification. Please disable ad blockers or refresh the page.
+          Unable to load Cloudflare verification. Please disable ad blockers or refresh the page.
         </p>
       )}
     </div>
@@ -107,4 +113,3 @@ const ReCaptcha = forwardRef(function ReCaptcha({ onChange }, ref) {
 });
 
 export default ReCaptcha;
-

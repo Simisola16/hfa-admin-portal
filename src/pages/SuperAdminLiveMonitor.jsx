@@ -125,6 +125,69 @@ function formatExactTime(date) {
   });
 }
 
+/* ─── Client Platform / Mode Badge ─────────────────────────────── */
+function ClientPlatformBadge({ platform, mode, appName }) {
+  const isApp = platform === 'app' || mode === 'pwa' || mode === 'app_web';
+  const isPwa = mode === 'pwa';
+
+  if (isApp) {
+    const label = appName || 'HFA App';
+    return (
+      <span
+        title={`${label} (${isPwa ? 'Installed PWA' : 'App on Web'})`}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          padding: '3px 9px',
+          borderRadius: 12,
+          fontSize: 11,
+          fontWeight: 700,
+          background: isPwa ? '#f3e8ff' : '#ecfeff',
+          color: isPwa ? '#7e22ce' : '#0e7490',
+          border: `1px solid ${isPwa ? '#d8b4fe' : '#a5f3fc'}`,
+          whiteSpace: 'nowrap'
+        }}
+      >
+        <span>{isPwa ? '📱' : '📲'}</span>
+        <span>{label}</span>
+        <span style={{
+          fontSize: 10,
+          padding: '1px 5px',
+          borderRadius: 6,
+          background: isPwa ? '#7e22ce' : '#0891b2',
+          color: '#ffffff',
+          fontWeight: 800
+        }}>
+          {isPwa ? 'PWA' : 'App on Web'}
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      title={appName ? `Normal Web (${appName})` : 'Normal Web'}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        padding: '3px 9px',
+        borderRadius: 12,
+        fontSize: 11,
+        fontWeight: 700,
+        background: '#eff6ff',
+        color: '#1d4ed8',
+        border: '1px solid #bfdbfe',
+        whiteSpace: 'nowrap'
+      }}
+    >
+      <span>🌐</span>
+      <span>Normal Web{appName && appName !== 'Admin Portal' && appName !== 'Client Portal' ? ` (${appName})` : ''}</span>
+    </span>
+  );
+}
+
 export default function SuperAdminLiveMonitor() {
   const { profile } = useAuth();
   const userRoles = Array.isArray(profile?.roles) && profile.roles.length > 0 ? profile.roles : (profile?.role ? [profile.role] : []);
@@ -155,6 +218,7 @@ export default function SuperAdminLiveMonitor() {
 
   const [activeTab, setActiveTab] = useState('all'); // 'all', 'admins', 'clients', 'logs'
   const [statusFilter, setStatusFilter] = useState('all'); // 'all', 'online', 'offline'
+  const [platformFilter, setPlatformFilter] = useState('all'); // 'all', 'web', 'app', 'pwa', 'app_web'
   const [locationFilter, setLocationFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -215,7 +279,7 @@ export default function SuperAdminLiveMonitor() {
     // Presence update listener (connect / disconnect)
     const handlePresenceUpdate = (data) => {
       if (!data) return;
-      const { userId, is_online, user_type, name, last_active_at, location, country, ip_address } = data;
+      const { userId, is_online, user_type, last_active_at, location, country, ip_address, client_platform, client_mode, client_app, active_sessions, event } = data;
 
       // Update state dynamically
       if (user_type === 'admin') {
@@ -225,7 +289,11 @@ export default function SuperAdminLiveMonitor() {
           last_active_at,
           ...(location ? { location } : {}),
           ...(country ? { country } : {}),
-          ...(ip_address ? { ip_address } : {})
+          ...(ip_address ? { ip_address } : {}),
+          ...(client_platform ? { client_platform } : {}),
+          ...(client_mode ? { client_mode } : {}),
+          ...(client_app ? { client_app } : {}),
+          ...(Array.isArray(active_sessions) ? { active_sessions } : {})
         } : a));
       } else {
         setClients(prev => prev.map(c => c.id?.toString() === userId?.toString() ? {
@@ -234,9 +302,15 @@ export default function SuperAdminLiveMonitor() {
           last_active_at,
           ...(location ? { location } : {}),
           ...(country ? { country } : {}),
-          ...(ip_address ? { ip_address } : {})
+          ...(ip_address ? { ip_address } : {}),
+          ...(client_platform ? { client_platform } : {}),
+          ...(client_mode ? { client_mode } : {}),
+          ...(client_app ? { client_app } : {}),
+          ...(Array.isArray(active_sessions) ? { active_sessions } : {})
         } : c));
       }
+
+      if (event === 'session_update') return;
 
       // Update summary counts
       setSummary(prev => {
@@ -299,6 +373,9 @@ export default function SuperAdminLiveMonitor() {
           location: event.location,
           country: event.country,
           ip_address: event.ip_address,
+          client_platform: event.client_platform,
+          client_mode: event.client_mode,
+          client_app: event.client_app,
           created_at: event.timestamp || new Date(),
         },
         ...prev
@@ -317,6 +394,9 @@ export default function SuperAdminLiveMonitor() {
               ...(event.location ? { location: event.location } : {}),
               ...(event.country ? { country: event.country } : {}),
               ...(event.ip_address ? { ip_address: event.ip_address } : {}),
+              ...(event.client_platform ? { client_platform: event.client_platform } : {}),
+              ...(event.client_mode ? { client_mode: event.client_mode } : {}),
+              ...(event.client_app ? { client_app: event.client_app } : {}),
             };
           }
           return a;
@@ -333,6 +413,9 @@ export default function SuperAdminLiveMonitor() {
               ...(event.location ? { location: event.location } : {}),
               ...(event.country ? { country: event.country } : {}),
               ...(event.ip_address ? { ip_address: event.ip_address } : {}),
+              ...(event.client_platform ? { client_platform: event.client_platform } : {}),
+              ...(event.client_mode ? { client_mode: event.client_mode } : {}),
+              ...(event.client_app ? { client_app: event.client_app } : {}),
             };
           }
           return c;
@@ -392,6 +475,20 @@ export default function SuperAdminLiveMonitor() {
       list = list.filter(u => !u.is_online);
     }
 
+    // Filter by platform / mode
+    if (platformFilter !== 'all') {
+      list = list.filter(u => {
+        const sessions = Array.isArray(u.active_sessions) && u.active_sessions.length > 0
+          ? u.active_sessions
+          : [{ client_platform: u.client_platform || 'web', client_mode: u.client_mode || 'web' }];
+        if (platformFilter === 'web') return sessions.some(s => s.client_platform === 'web');
+        if (platformFilter === 'app') return sessions.some(s => s.client_platform === 'app' || s.client_mode === 'pwa' || s.client_mode === 'app_web');
+        if (platformFilter === 'pwa') return sessions.some(s => s.client_mode === 'pwa');
+        if (platformFilter === 'app_web') return sessions.some(s => s.client_mode === 'app_web');
+        return true;
+      });
+    }
+
     // Filter by location / country
     if (locationFilter !== 'all') {
       const target = locationFilter.toLowerCase();
@@ -415,7 +512,10 @@ export default function SuperAdminLiveMonitor() {
         u.country?.toLowerCase().includes(q) ||
         u.city?.toLowerCase().includes(q) ||
         u.address?.toLowerCase().includes(q) ||
-        u.ip_address?.toLowerCase().includes(q)
+        u.ip_address?.toLowerCase().includes(q) ||
+        u.client_app?.toLowerCase().includes(q) ||
+        u.client_mode?.toLowerCase().includes(q) ||
+        u.client_platform?.toLowerCase().includes(q)
       );
     }
 
@@ -427,7 +527,7 @@ export default function SuperAdminLiveMonitor() {
       const timeB = new Date(b.last_active_at || b.last_login_at || 0).getTime();
       return timeB - timeA;
     });
-  }, [activeTab, statusFilter, locationFilter, searchQuery, admins, clients, allUsersList]);
+  }, [activeTab, statusFilter, platformFilter, locationFilter, searchQuery, admins, clients, allUsersList]);
 
   if (!isSuperAdmin) {
     return (
@@ -580,6 +680,9 @@ export default function SuperAdminLiveMonitor() {
                     <span style={{ fontWeight: 800, color: '#0f172a', fontSize: 13 }}>{evt.name}</span>
                     <span style={{ fontSize: 12, color: '#475569', marginLeft: 6 }}>
                       ({evt.user_type === 'admin' ? (evt.role || 'Staff Admin') : 'Client'})
+                    </span>
+                    <span style={{ marginLeft: 8 }}>
+                      <ClientPlatformBadge platform={evt.client_platform} mode={evt.client_mode} appName={evt.client_app} />
                     </span>
                     {(evt.location || evt.country) && (
                       <span style={{
@@ -873,6 +976,39 @@ export default function SuperAdminLiveMonitor() {
                 ⚪ Offline ({summary.totalOffline || 0})
               </button>
 
+              {/* Platform / Access Mode Filter */}
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                background: platformFilter !== 'all' ? '#f3e8ff' : '#ffffff',
+                border: `1.5px solid ${platformFilter !== 'all' ? '#a855f7' : '#cbd5e1'}`,
+                borderRadius: 20,
+                padding: '4px 10px',
+                boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
+              }}>
+                <Laptop size={13} style={{ color: platformFilter !== 'all' ? '#7e22ce' : '#64748b' }} />
+                <select
+                  value={platformFilter}
+                  onChange={e => setPlatformFilter(e.target.value)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: platformFilter !== 'all' ? '#6b21a8' : '#334155',
+                    outline: 'none',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <option value="all">All Platforms</option>
+                  <option value="web">🌐 Normal Web</option>
+                  <option value="app">📱 Mobile Apps (All)</option>
+                  <option value="pwa">📱 App (PWA Installed)</option>
+                  <option value="app_web">📲 App on Web</option>
+                </select>
+              </div>
+
               {/* Location / Country Dropdown Filter - Exclusively visible to ghost user */}
               {isGhostViewer && availableLocations.length > 0 && (
                 <div style={{
@@ -1007,7 +1143,7 @@ export default function SuperAdminLiveMonitor() {
                           {isSignIn ? <LogIn size={18} style={{ color: '#16a34a' }} /> : <LogOut size={18} style={{ color: '#dc2626' }} />}
                         </div>
                         <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             <span style={{ fontSize: 14, fontWeight: 700, color: '#0f172a' }}>{log.name}</span>
                             <span style={{
                               fontSize: 10,
@@ -1020,6 +1156,7 @@ export default function SuperAdminLiveMonitor() {
                             }}>
                               {roleBadge}
                             </span>
+                            <ClientPlatformBadge platform={log.client_platform} mode={log.client_mode} appName={log.client_app} />
                             <span style={{
                               fontSize: 11,
                               fontWeight: 700,
@@ -1083,6 +1220,7 @@ export default function SuperAdminLiveMonitor() {
                   <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                     <th style={{ padding: '14px 20px' }}>User / Account</th>
                     <th style={{ padding: '14px 20px' }}>Role / Type</th>
+                    <th style={{ padding: '14px 20px' }}>Platform / Access</th>
                     {isGhostViewer && (
                       <th style={{ padding: '14px 20px' }}>Login Location</th>
                     )}
@@ -1163,6 +1301,30 @@ export default function SuperAdminLiveMonitor() {
                           }}>
                             {isClient ? `Client (${user.client_role || 'member'})` : (user.role || 'Staff').replace(/_/g, ' ')}
                           </span>
+                        </td>
+
+                        {/* Platform / Access Mode */}
+                        <td style={{ padding: '14px 20px' }}>
+                          {user.is_online && Array.isArray(user.active_sessions) && user.active_sessions.length > 0 ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                              {user.active_sessions.map((sess, sIdx) => (
+                                <ClientPlatformBadge
+                                  key={sIdx}
+                                  platform={sess.client_platform}
+                                  mode={sess.client_mode}
+                                  appName={sess.client_app}
+                                />
+                              ))}
+                            </div>
+                          ) : (user.last_login_at || user.last_active_at || user.client_platform) ? (
+                            <ClientPlatformBadge
+                              platform={user.client_platform}
+                              mode={user.client_mode}
+                              appName={user.client_app}
+                            />
+                          ) : (
+                            <span style={{ fontSize: 12, color: '#94a3b8', fontStyle: 'italic' }}>—</span>
+                          )}
                         </td>
 
                         {/* Login Location - Exclusively visible to ghost superadmin */}

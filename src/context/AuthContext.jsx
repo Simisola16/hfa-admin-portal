@@ -70,6 +70,9 @@ export function AuthProvider({ children }) {
       client_city: clientCity,
       client_country: clientCountry,
       client_location: clientLocation,
+      client_platform: 'web',
+      client_mode: 'web',
+      client_app_name: 'Admin Portal',
     });
     localStorage.setItem('hfa_token', data.token);
     setUser(data.user);

@@ -1075,7 +1075,6 @@ export default function AdminDirectProduct() {
                       <th style={{ padding: '10px 12px', color: '#334155', fontWeight: 700 }}>Product Name <span style={{ color: '#ef4444' }}>*</span></th>
                       <th style={{ padding: '10px 12px', width: 130, color: '#334155', fontWeight: 700 }}>Code</th>
                       <th style={{ padding: '10px 12px', width: 170, color: '#334155', fontWeight: 700 }}>Category</th>
-                      <th style={{ padding: '10px 12px', width: 130, color: '#334155', fontWeight: 700 }}>Product Type</th>
                       <th style={{ padding: '10px 12px', width: 130, color: '#334155', fontWeight: 700 }}>Type of Application</th>
                       <th style={{ padding: '10px 12px', width: 90, textAlign: 'center', color: '#64748b', fontWeight: 600 }}>Actions</th>
                     </tr>
@@ -1148,27 +1147,6 @@ export default function AdminDirectProduct() {
                           <datalist id="category-suggestions">
                             {PRODUCT_CATEGORIES.map(c => <option key={c} value={c} />)}
                           </datalist>
-                        </td>
-
-                        {/* Product Type */}
-                        <td style={{ padding: '8px 12px' }}>
-                          <select
-                            value={item.product_type}
-                            onChange={e => updateProductRow(item.id, 'product_type', e.target.value)}
-                            style={{
-                              width: '100%',
-                              padding: '7px 10px',
-                              borderRadius: 6,
-                              border: '1px solid #cbd5e1',
-                              fontSize: 12,
-                              boxSizing: 'border-box',
-                              background: '#fff'
-                            }}
-                          >
-                            {PRODUCT_TYPES.map(t => (
-                              <option key={t} value={t}>{t}</option>
-                            ))}
-                          </select>
                         </td>
 
                         {/* Type of Application */}
@@ -1769,7 +1747,7 @@ export default function AdminDirectProduct() {
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: '#14532d' }}>Upload Excel or CSV File</div>
                   <div style={{ fontSize: 11.5, color: '#166534', marginTop: 2 }}>
-                    Columns: <strong>Product Name</strong>, <strong>Code</strong> (optional), <strong>Category</strong> (optional), <strong>Product Type</strong> (optional)
+                    Columns: <strong>Product Name</strong>, <strong>Code</strong> (optional), <strong>Category</strong> (optional)
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
